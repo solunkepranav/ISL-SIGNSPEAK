@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest";
+import {
+  FEATURE_SCHEMA_VERSION,
+  SequenceBuffer,
+  TOTAL_FEATURE_DIM,
+  TWO_HAND_COORD_DIM,
+  extractTwoHandFeatures,
+  landmarksToMatrix,
+  orderTwoHands,
+} from "../services/landmarks.js";
+import { SentenceAccumulator } from "../services/sentence.js";
+
+function makeHand(wristX = 0.25, offset = 0.05) {
+  return Array.from({ length: 21 }, (_, i) => ({
+    x: i === 0 ? wristX : wristX + offset * (i % 5),
+    y: i === 0 ? 0.5 : 0.5 - 0.02 * i,
+    z: i === 0 ? 0 : -0.01 * i,
+  }));
+}
+
+describe("landmarksToMatrix", () => {
+  it("converts 21 landmarks into a 21x3 numeric matrix", () => {
+    const raw = makeHand(0, 0.01);
+    const matrix = landmarksToMatrix(raw);
+    expect(matrix).toHaveLength(21);
+    expect(matrix[0]).toEqual([0, 0.5, 0]);
+  });
+
+  it("rejects wrong landmark count or non-finite values", () => {
+    expect(() => landmarksToMatrix([])).toThrow();
+    const bad = Array.from({ length: 21 }, () => ({ x: NaN, y: 0, z: 0 }));
+    expect(() => landmarksToMatrix(bad)).toThrow();
+  });
+});
+
+describe("Two-hand feature extraction (128 features)", () => {
+  it("exposes v2.0 128-dim schema constants", () => {
+    expect(FEATURE_SCHEMA_VERSION).toBe("2.0");
+    expect(TWO_HAND_COORD_DIM).toBe(126);
+    expect(TOTAL_FEATURE_DIM).toBe(128);
+  });
+
+  it("orders left and right hands deterministically by handedness", () => {
+    const left = makeHand(0.7, 0.04);
+    const right = makeHand(0.2, 0.08);
+    const a = extractTwoHandFeatures([right, left], ["Right", "Left"]);
+    const b = extractTwoHandFeatures([left, right], ["Left", "Right"]);
+    expect(a).toHaveLength(128);
+    expect(a[126]).toBe(1);
+    expect(a[127]).toBe(1);
+    expect(a).toEqual(b);
+  });
+
+  it("uses deterministic wrist-x fallback when handedness is unavailable", () => {
+    const leftmost = makeHand(0.15, 0.03);
+    const rightmost = makeHand(0.75, 0.09);
+    const orderedA = orderTwoHands([rightmost, leftmost], null);
+    const orderedB = orderTwoHands([leftmost, rightmost], null);
+    expect(orderedA.leftPresent).toBe(true);
+    expect(orderedA.rightPresent).toBe(true);
+    expect(orderedA.left).toEqual(orderedB.left);
+    expect(orderedA.right).toEqual(orderedB.right);
+  });
+
+  it("pads missing hand with zeros and sets presence indicators cleanly", () => {
+    const onlyLeft = makeHand(0.3, 0.05);
+    const vec = extractTwoHandFeatures([onlyLeft], ["Left"]);
+    expect(vec).toHaveLength(128);
+    expect(vec[126]).toBe(1);
+    expect(vec[127]).toBe(0);
+    expect(vec.slice(63, 126).every((v) => v === 0)).toBe(true);
+  });
+
+  it("rejects empty or non-finite hands for static serialization", () => {
+    expect(() => extractTwoHandFeatures([], [])).toThrow();
+    const bad = makeHand(0.3, 0.05);
+    bad[5].x = Infinity;
+    expect(() => extractTwoHandFeatures([bad], ["Right"])).toThrow();
+  });
+});
+
+describe("SequenceBuffer", () => {
+  it("caps rolling history at maxLength", () => {
+    const buf = new SequenceBuffer(3);
+    for (let i = 0; i < 5; i += 1) {
+      buf.push({ left: [[i, 0, 0]], right: null });
+    }
+    expect(buf.frames).toHaveLength(3);
+    expect(buf.frames[0].left[0][0]).toBe(2);
+  });
+});
+
+describe("SentenceAccumulator", () => {
+  it("coalesces letters, ignores consecutive duplicates, and resets", () => {
+    const acc = new SentenceAccumulator();
+    acc.addPrediction("ALPHABET", "H");
+    acc.addPrediction("ALPHABET", "H");
+    acc.addPrediction("ALPHABET", "I");
+    acc.addPrediction("WORD", "Hello");
+    expect(acc.text).toBe("HI Hello");
+    acc.reset();
+    expect(acc.text).toBe("");
+  });
+});

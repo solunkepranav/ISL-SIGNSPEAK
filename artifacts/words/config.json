@@ -1,0 +1,39 @@
+{
+  "model_version": "2.0.0",
+  "feature_schema_version": "2.0",
+  "coord_dim": 126,
+  "presence_dim": 2,
+  "category": "WORD",
+  "model_type": "torch_lstm",
+  "is_sequence": true,
+  "input_dim": 128,
+  "hidden_dim": 96,
+  "num_layers": 2,
+  "threshold": 0.45,
+  "classes": [
+    "Hello",
+    "Thank you",
+    "Sorry",
+    "Please",
+    "Help",
+    "Yes",
+    "No",
+    "Water",
+    "Food",
+    "Good",
+    "Bad",
+    "Name",
+    "Friend",
+    "Home",
+    "Stop"
+  ],
+  "hand_order": [
+    "left",
+    "right"
+  ],
+  "preprocessing": {
+    "normalization": "wrist_centered_per_hand_max_abs",
+    "missing_hand": "zero_padded_with_presence_flag"
+  },
+  "dataset_version": "real-real_isl_landmarks_v2"
+}

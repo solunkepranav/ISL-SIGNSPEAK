@@ -1,0 +1,33 @@
+{
+  "model_version": "2.0.0",
+  "feature_schema_version": "2.0",
+  "coord_dim": 126,
+  "presence_dim": 2,
+  "threshold": 0.5,
+  "feature_dim": 128,
+  "categories": [
+    "ALPHABET",
+    "NUMBER",
+    "WORD",
+    "PHRASE"
+  ],
+  "hand_order": [
+    "left",
+    "right"
+  ],
+  "preprocessing": {
+    "normalization": "wrist_centered_per_hand_max_abs",
+    "missing_hand": "zero_padded_with_presence_flag",
+    "fallback_order": "right_slot_for_single_hand_wrist_x_for_two_hands"
+  },
+  "feature_bounds": [
+    -1.0,
+    1.0
+  ],
+  "dataset_version": "real-real_isl_landmarks_v2",
+  "deployed_backend": "torch_mlp",
+  "calibration": {
+    "accepted_precision": 0.9706,
+    "coverage": 0.9969
+  }
+}

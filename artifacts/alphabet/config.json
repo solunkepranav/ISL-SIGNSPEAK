@@ -1,0 +1,50 @@
+{
+  "model_version": "2.0.0",
+  "feature_schema_version": "2.0",
+  "coord_dim": 126,
+  "presence_dim": 2,
+  "category": "ALPHABET",
+  "model_type": "torch_mlp",
+  "is_sequence": false,
+  "input_dim": 128,
+  "hidden_dim": 128,
+  "num_layers": 1,
+  "threshold": 0.75,
+  "classes": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z"
+  ],
+  "hand_order": [
+    "left",
+    "right"
+  ],
+  "preprocessing": {
+    "normalization": "wrist_centered_per_hand_max_abs",
+    "missing_hand": "zero_padded_with_presence_flag"
+  },
+  "dataset_version": "real-real_isl_landmarks_v2"
+}
