@@ -207,6 +207,8 @@ def train_all_cuda(
     artifacts_dir: str | Path = "artifacts",
     datasets_dir: str | Path = "datasets",
     dataset_path: str | Path | None = None,
+    extra_dataset_path: str | Path | None = None,
+    extra_repeat: int = 8,
     report_path: str | Path | None = None,
     epochs_static: int = 35,
     epochs_seq: int = 45,
@@ -242,6 +244,16 @@ def train_all_cuda(
         dataset_version = "synthetic-v2.0"
 
     splits: SplitDataset = _split_samples(all_samples, selected_path=selected_path, seed=seed)
+    extra_train_samples: list[ISLSample] = []
+    if extra_dataset_path is not None and Path(extra_dataset_path).exists():
+        raw_extra = load_dataset_npz(extra_dataset_path)
+        for _ in range(max(1, extra_repeat)):
+            extra_train_samples.extend(raw_extra)
+        splits = SplitDataset(
+            train=list(splits.train) + extra_train_samples,
+            val=list(splits.val),
+            test=list(splits.test),
+        )
 
     metrics_summary: dict[str, Any] = {
         "model_version": "2.0.0",

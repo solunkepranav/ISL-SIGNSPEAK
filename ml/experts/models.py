@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+from scipy.special import erf
 from torch import nn
 
 
@@ -148,9 +149,6 @@ class NumpyMLPAdapter:
             elif kind == "bn":
                 h = h * params["scale"] + params["shift"]
             elif kind == "gelu":
-                # Exact GELU: 0.5 * x * (1 + erf(x / sqrt(2)))
-                from scipy.special import erf  # local import keeps startup clean
-
                 h = 0.5 * h * (1.0 + erf(h * inv_sqrt2))
         logits = h.astype(np.float64)
         logits -= np.max(logits, axis=-1, keepdims=True)

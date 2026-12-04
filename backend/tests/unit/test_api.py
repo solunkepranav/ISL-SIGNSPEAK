@@ -193,3 +193,55 @@ def test_websocket_recognize_handles_valid_payload_and_disconnect(tmp_path: Path
         assert ws.sent[0]["category"] in CATEGORIES
     finally:
         svc.router.close()
+
+
+def test_predict_respects_live_min_confidence_override(tmp_path: Path) -> None:
+    svc = _create_deterministic_service(tmp_path)
+    try:
+        resp = svc.predict(
+            PredictRequest(
+                static_features=[0.1] * 128,
+                sequence_features=np.ones((24, 128), dtype=np.float32).tolist(),
+                min_confidence=0.9999,
+            )
+        )
+        assert resp.accepted is False
+        assert resp.reason in ("low_confidence", "expert_low_confidence")
+    finally:
+        svc.router.close()
+
+
+def test_get_classes_and_capture_demo_sample(tmp_path: Path) -> None:
+    svc = _create_deterministic_service(tmp_path)
+    svc.webcam_dataset_path = tmp_path / "webcam_calibration.npz"
+    app = create_app(svc)
+
+    classes_route = next(r for r in app.routes if getattr(r, "path", None) == "/classes")
+    capture_route = next(r for r in app.routes if getattr(r, "path", None) == "/demo/capture")
+
+    classes_coro = classes_route.endpoint()
+    classes_resp = None
+    try:
+        classes_coro.send(None)
+    except StopIteration as stop:
+        classes_resp = stop.value
+    assert set(classes_resp.keys()) == set(CATEGORIES)
+    assert len(classes_resp["ALPHABET"]) == 26
+
+    from backend.app.schemas import CaptureSampleRequest
+
+    cap_req = CaptureSampleRequest(
+        category="ALPHABET",
+        label="A",
+        static_features=[0.1] * 128,
+        sequence_features=np.ones((24, 128), dtype=np.float32).tolist(),
+    )
+    cap_coro = capture_route.endpoint(cap_req)
+    cap_resp = None
+    try:
+        cap_coro.send(None)
+    except StopIteration as stop:
+        cap_resp = stop.value
+    assert cap_resp["saved_total"] == 1
+    assert svc.webcam_dataset_path.exists()
+    svc.router.close()

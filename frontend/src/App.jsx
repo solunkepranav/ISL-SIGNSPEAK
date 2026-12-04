@@ -6,12 +6,31 @@ import {
   orderTwoHands,
   SequenceBuffer,
 } from "./services/landmarks.js";
-import { SentenceAccumulator } from "./services/sentence.js";
+import { PredictionStabilizer, SentenceAccumulator } from "./services/sentence.js";
 
+const API_BASE = "http://127.0.0.1:8000";
 const WS_URL = "ws://127.0.0.1:8000/ws/recognize";
 const WASM_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm";
 const HAND_TASK_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const DEFAULT_CLASSES = {
+  ALPHABET: "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split(""),
+  NUMBER: "0123456789".split(""),
+  WORD: ["Hello", "Thank you", "Sorry", "Please", "Help", "Yes", "No", "Water", "Food", "Good", "Bad", "Name", "Friend", "Home", "Stop"],
+  PHRASE: [
+    "How are you?",
+    "What is your name?",
+    "My name is...",
+    "I need help.",
+    "Thank you very much.",
+    "Where are you going?",
+    "I am fine.",
+    "Please help me.",
+    "Good morning.",
+    "See you later.",
+  ],
+};
 
 export default function App() {
   const videoRef = useRef(null);
@@ -22,16 +41,72 @@ export default function App() {
   const lastSentRef = useRef(0);
   const seqBufRef = useRef(new SequenceBuffer(24));
   const sentenceRef = useRef(new SentenceAccumulator());
+  const stabilizerRef = useRef(
+    new PredictionStabilizer({ windowSize: 6, minVotes: 4, minConfidence: 0.7, cooldownMs: 1400 })
+  );
 
   const [cameraActive, setCameraActive] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [mirrorCamera, setMirrorCamera] = useState(true);
   const [wsStatus, setWsStatus] = useState("disconnected");
   const [overrideCategory, setOverrideCategory] = useState("AUTO");
+  const [minConfidence, setMinConfidence] = useState(0.7);
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [prediction, setPrediction] = useState(null);
+  const [stability, setStability] = useState({ voteCount: 0, requiredVotes: 4, label: null });
+  const [handState, setHandState] = useState({ left: false, right: false });
   const [sentence, setSentence] = useState("");
 
+  // Calibration state
+  const [classMap, setClassMap] = useState(DEFAULT_CLASSES);
+  const [calCategory, setCalCategory] = useState("ALPHABET");
+  const [calLabel, setCalLabel] = useState("A");
+  const [calStatus, setCalStatus] = useState("");
+  const [adapting, setAdapting] = useState(false);
+  const captureQueueRef = useRef(0);
+  const lastCaptureAtRef = useRef(0);
+
+  // Refs prevent stale closures inside requestAnimationFrame & WebSocket handlers
+  const overrideCategoryRef = useRef(overrideCategory);
+  const autoSpeakRef = useRef(autoSpeak);
+  const mirrorCameraRef = useRef(mirrorCamera);
+  const minConfidenceRef = useRef(minConfidence);
+  const pausedRef = useRef(paused);
+  const calTargetRef = useRef({ category: calCategory, label: calLabel });
+
   useEffect(() => {
+    overrideCategoryRef.current = overrideCategory;
+  }, [overrideCategory]);
+
+  useEffect(() => {
+    autoSpeakRef.current = autoSpeak;
+  }, [autoSpeak]);
+
+  useEffect(() => {
+    mirrorCameraRef.current = mirrorCamera;
+  }, [mirrorCamera]);
+
+  useEffect(() => {
+    minConfidenceRef.current = minConfidence;
+    stabilizerRef.current.minConfidence = minConfidence;
+  }, [minConfidence]);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+
+  useEffect(() => {
+    calTargetRef.current = { category: calCategory, label: calLabel };
+  }, [calCategory, calLabel]);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/classes`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && data.ALPHABET) setClassMap(data);
+      })
+      .catch(() => {});
     return () => {
       stopCamera();
     };
@@ -60,16 +135,25 @@ export default function App() {
     const ws = new WebSocket(WS_URL);
     ws.onopen = () => setWsStatus("connected");
     ws.onclose = () => setWsStatus("disconnected");
-    ws.onerror = () => setErrorMsg("Backend WebSocket unavailable at ws://127.0.0.1:8000.");
+    ws.onerror = () => setErrorMsg(`Backend WebSocket unavailable at ${WS_URL}.`);
     ws.onmessage = (event) => {
       const data = JSON.parse(event.data);
       setPrediction(data);
-      if (data.accepted && data.category && data.label) {
+      if (pausedRef.current) return;
+
+      const stab = stabilizerRef.current.push(data, Date.now());
+      setStability({
+        voteCount: stab.voteCount,
+        requiredVotes: stab.requiredVotes,
+        label: stab.label,
+      });
+
+      if (stab.committed && stab.category && stab.label) {
         const prev = sentenceRef.current.text;
-        const next = sentenceRef.current.addPrediction(data.category, data.label);
+        const next = sentenceRef.current.addPrediction(stab.category, stab.label);
         setSentence(next);
-        if (autoSpeak && next !== prev) {
-          speakText(data.label);
+        if (autoSpeakRef.current && next !== prev) {
+          speakText(stab.label);
         }
       }
     };
@@ -106,8 +190,52 @@ export default function App() {
       videoRef.current.srcObject = null;
     }
     seqBufRef.current.clear();
+    stabilizerRef.current.reset();
     setCameraActive(false);
     setWsStatus("disconnected");
+  }
+
+  async function sendCalibrationSample(staticFeatures, sequenceFeatures) {
+    const { category, label } = calTargetRef.current;
+    try {
+      const resp = await fetch(`${API_BASE}/demo/capture`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category,
+          label,
+          static_features: staticFeatures,
+          sequence_features: sequenceFeatures,
+        }),
+      });
+      if (resp.ok) {
+        const info = await resp.json();
+        setCalStatus(
+          `Captured ${category}: ${label} (remaining: ${captureQueueRef.current}, total saved: ${info.saved_total})`
+        );
+      }
+    } catch {
+      setCalStatus("Capture failed — ensure backend is running.");
+    }
+  }
+
+  async function runAdaptation() {
+    setAdapting(true);
+    setCalStatus("Adapting Router & Experts on CUDA (~15s)...");
+    try {
+      const resp = await fetch(`${API_BASE}/demo/adapt`, { method: "POST" });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        setCalStatus(`Adaptation failed: ${err.detail || resp.statusText}`);
+      } else {
+        stabilizerRef.current.reset();
+        setCalStatus("Adaptation complete! Models hot-reloaded on backend.");
+      }
+    } catch {
+      setCalStatus("Adaptation request failed — ensure backend is running.");
+    } finally {
+      setAdapting(false);
+    }
   }
 
   function processFrame(now) {
@@ -121,28 +249,45 @@ export default function App() {
 
     const result = landmarker.detectForVideo(video, now);
     const detectedHands = result?.landmarks || [];
-    const handedness = (result?.handednesses || []).map((h) => h?.[0]?.categoryName ?? "");
+    const rawHandedness = (result?.handednesses || []).map((h) => h?.[0]?.categoryName ?? "");
+    // Swap Left/Right handedness when user enables Mirror mode on front-facing webcam
+    const handedness = mirrorCameraRef.current
+      ? rawHandedness.map((lbl) => (lbl === "Left" ? "Right" : lbl === "Right" ? "Left" : lbl))
+      : rawHandedness;
     const confidences = (result?.handednesses || []).map((h) => h?.[0]?.score ?? 1.0);
     const ordered = orderTwoHands(detectedHands, handedness, confidences);
+
+    setHandState({ left: ordered.leftPresent, right: ordered.rightPresent });
     const ctx = canvas.getContext("2d");
     drawTwoHandSkeletons(ctx, ordered.left, ordered.right, canvas.width, canvas.height);
 
-    if (
-      (ordered.leftPresent || ordered.rightPresent) &&
-      wsRef.current?.readyState === WebSocket.OPEN &&
-      now - lastSentRef.current >= 150
-    ) {
-      lastSentRef.current = now;
+    const hasHands = ordered.leftPresent || ordered.rightPresent;
+    if (hasHands) {
       const staticFeatures = extractTwoHandFeatures(detectedHands, handedness, confidences);
       const sequence = seqBufRef.current.push(staticFeatures);
-      const payload = {
-        static_features: staticFeatures,
-        sequence_features: sequence,
-      };
-      if (overrideCategory !== "AUTO") {
-        payload.override_category = overrideCategory;
+
+      if (captureQueueRef.current > 0 && now - lastCaptureAtRef.current >= 140) {
+        lastCaptureAtRef.current = now;
+        captureQueueRef.current -= 1;
+        void sendCalibrationSample(staticFeatures, sequence);
       }
-      wsRef.current.send(JSON.stringify(payload));
+
+      if (
+        !pausedRef.current &&
+        wsRef.current?.readyState === WebSocket.OPEN &&
+        now - lastSentRef.current >= 150
+      ) {
+        lastSentRef.current = now;
+        const payload = {
+          static_features: staticFeatures,
+          sequence_features: sequence,
+          min_confidence: minConfidenceRef.current,
+        };
+        if (overrideCategoryRef.current !== "AUTO") {
+          payload.override_category = overrideCategoryRef.current;
+        }
+        wsRef.current.send(JSON.stringify(payload));
+      }
     }
 
     rafRef.current = requestAnimationFrame(processFrame);
@@ -153,7 +298,7 @@ export default function App() {
       <header className="header">
         <div>
           <h1>ISL SignSpeak</h1>
-          <p className="subtitle">Browser MediaPipe Landmarks + CUDA MoE Recognition</p>
+          <p className="subtitle">Two-Hand MediaPipe Landmarks (128-dim) + CUDA MoE Recognition</p>
         </div>
         <span className={`badge ${wsStatus}`}>{wsStatus}</span>
       </header>
@@ -162,9 +307,17 @@ export default function App() {
 
       <section className="grid">
         <div className="card video-card">
-          <div className="video-stage">
+          <div className={`video-stage ${mirrorCamera ? "mirrored" : ""}`}>
             <video ref={videoRef} width={640} height={480} muted playsInline />
             <canvas ref={canvasRef} width={640} height={480} />
+          </div>
+          <div className="hand-pills">
+            <span className={`pill ${handState.left ? "on" : ""}`}>
+              Left Hand: {handState.left ? "Detected" : "—"}
+            </span>
+            <span className={`pill ${handState.right ? "on" : ""}`}>
+              Right Hand: {handState.right ? "Detected" : "—"}
+            </span>
           </div>
           <div className="controls">
             {!cameraActive ? (
@@ -172,11 +325,23 @@ export default function App() {
             ) : (
               <button onClick={stopCamera} className="danger">Stop Camera</button>
             )}
+            <button
+              onClick={() => {
+                stabilizerRef.current.reset();
+                setPaused((p) => !p);
+              }}
+              disabled={!cameraActive}
+            >
+              {paused ? "Resume" : "Pause"}
+            </button>
             <label className="select-wrap">
               Mode:
               <select
                 value={overrideCategory}
-                onChange={(e) => setOverrideCategory(e.target.value)}
+                onChange={(e) => {
+                  stabilizerRef.current.reset();
+                  setOverrideCategory(e.target.value);
+                }}
               >
                 <option value="AUTO">Auto (MoE Router)</option>
                 <option value="ALPHABET">Alphabet (A–Z)</option>
@@ -185,6 +350,27 @@ export default function App() {
                 <option value="PHRASE">Phrase</option>
               </select>
             </label>
+            <label className="checkbox-wrap">
+              <input
+                type="checkbox"
+                checked={mirrorCamera}
+                onChange={(e) => setMirrorCamera(e.target.checked)}
+              />
+              Mirror Webcam
+            </label>
+          </div>
+          <div className="controls">
+            <label className="range-wrap">
+              Confidence Gate: <strong>{Math.round(minConfidence * 100)}%</strong>
+              <input
+                type="range"
+                min="0.45"
+                max="0.90"
+                step="0.05"
+                value={minConfidence}
+                onChange={(e) => setMinConfidence(Number(e.target.value))}
+              />
+            </label>
           </div>
         </div>
 
@@ -192,7 +378,11 @@ export default function App() {
           <h2>Recognition Output</h2>
           <div className="prediction-box">
             <div className="sign-label">
-              {prediction?.accepted ? prediction.label : "Waiting / Uncertain"}
+              {paused
+                ? "Paused"
+                : prediction?.accepted
+                  ? prediction.label
+                  : "Waiting / Uncertain"}
             </div>
             <div className="meta">
               <span>Category: {prediction?.category ?? "—"}</span>
@@ -207,18 +397,33 @@ export default function App() {
                   : "—"}
               </span>
             </div>
+            <div className="stability-row">
+              <span>
+                Hold steady to commit ({stability.voteCount}/{stability.requiredVotes} votes)
+                {stability.label ? `: ${stability.label}` : ""}
+              </span>
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${Math.min(100, (stability.voteCount / stability.requiredVotes) * 100)}%`,
+                  }}
+                />
+              </div>
+            </div>
             {prediction && !prediction.accepted && (
               <div className="reason">Rejected: {prediction.reason}</div>
             )}
           </div>
 
           <h2>Sentence Output</h2>
-          <div className="sentence-box">{sentence || "Recognized signs appear here..."}</div>
+          <div className="sentence-box">{sentence || "Hold a steady sign to add here..."}</div>
           <div className="controls">
             <button onClick={() => setSentence(sentenceRef.current.space())}>Space</button>
             <button
               onClick={() => {
                 sentenceRef.current.reset();
+                stabilizerRef.current.reset();
                 setSentence("");
               }}
             >
@@ -236,6 +441,58 @@ export default function App() {
               Auto-speak
             </label>
           </div>
+
+          <details className="calibration-panel">
+            <summary>Quick Webcam Calibration (Adapt Demo Signs to Your Camera)</summary>
+            <div className="controls">
+              <label className="select-wrap">
+                Category:
+                <select
+                  value={calCategory}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setCalCategory(nextCat);
+                    setCalLabel(classMap[nextCat]?.[0] || "");
+                  }}
+                >
+                  {Object.keys(classMap).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="select-wrap">
+                Sign:
+                <select value={calLabel} onChange={(e) => setCalLabel(e.target.value)}>
+                  {(classMap[calCategory] || []).map((lbl) => (
+                    <option key={lbl} value={lbl}>
+                      {lbl}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="controls">
+              <button
+                onClick={() => {
+                  captureQueueRef.current = 15;
+                  setCalStatus(`Hold "${calLabel}" steady... capturing 15 samples.`);
+                }}
+                disabled={!cameraActive || adapting}
+              >
+                Capture 15 Samples
+              </button>
+              <button
+                className="primary"
+                onClick={runAdaptation}
+                disabled={adapting}
+              >
+                {adapting ? "Adapting..." : "Adapt Models (CUDA)"}
+              </button>
+            </div>
+            {calStatus && <div className="cal-status">{calStatus}</div>}
+          </details>
         </div>
       </section>
     </main>

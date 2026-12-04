@@ -16,6 +16,7 @@ class PredictRequest(BaseModel):
     handedness: list[str] | None = None
     raw_sequence_hands: list[list[list[list[float]]]] | None = None
     override_category: Literal["ALPHABET", "NUMBER", "WORD", "PHRASE"] | None = None
+    min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def _ensure_input_present(self) -> PredictRequest:
@@ -37,3 +38,13 @@ class PredictResponse(BaseModel):
     router_confidence: float
     expert_confidence: float | None
     reason: str | None = None
+
+
+class CaptureSampleRequest(BaseModel):
+    category: Literal["ALPHABET", "NUMBER", "WORD", "PHRASE"]
+    label: str = Field(..., min_length=1, max_length=80)
+    static_features: list[float] = Field(
+        ..., min_length=TOTAL_FEATURE_DIM, max_length=TOTAL_FEATURE_DIM
+    )
+    sequence_features: list[list[float]] | None = None
+    signer_id: str = Field(default="demo_webcam", min_length=1, max_length=40)

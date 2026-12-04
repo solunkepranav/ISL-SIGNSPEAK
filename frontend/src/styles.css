@@ -84,6 +84,81 @@ body {
   object-fit: cover;
 }
 
+.video-stage.mirrored video,
+.video-stage.mirrored canvas {
+  transform: scaleX(-1);
+}
+
+.hand-pills {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  background: #0f172a;
+  color: #64748b;
+  border: 1px solid #334155;
+}
+
+.pill.on {
+  background: #064e3b;
+  color: #6ee7b7;
+  border-color: #10b981;
+}
+
+.range-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  color: #cbd5e1;
+}
+
+.stability-row {
+  margin-top: 10px;
+  font-size: 0.82rem;
+  color: #94a3b8;
+}
+
+.progress-track {
+  margin-top: 5px;
+  height: 6px;
+  background: #1e293b;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: #38bdf8;
+  transition: width 120ms ease-out;
+}
+
+.calibration-panel {
+  margin-top: 18px;
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.calibration-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: #cbd5e1;
+}
+
+.cal-status {
+  margin-top: 10px;
+  font-size: 0.82rem;
+  color: #38bdf8;
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;
