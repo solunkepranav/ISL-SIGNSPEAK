@@ -24,10 +24,10 @@
     -1.0,
     1.0
   ],
-  "dataset_version": "real-real_isl_landmarks_v2",
+  "dataset_version": "real-real_isl_landmarks_v3",
   "deployed_backend": "torch_mlp",
   "calibration": {
-    "accepted_precision": 0.9706,
-    "coverage": 0.9969
+    "accepted_precision": 0.928,
+    "coverage": 0.9766
   }
 }

@@ -35,5 +35,5 @@
     "normalization": "wrist_centered_per_hand_max_abs",
     "missing_hand": "zero_padded_with_presence_flag"
   },
-  "dataset_version": "real-real_isl_landmarks_v2"
+  "dataset_version": "real-real_isl_landmarks_v3"
 }

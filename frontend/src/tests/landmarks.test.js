@@ -77,6 +77,25 @@ describe("Two-hand feature extraction (128 features)", () => {
     bad[5].x = Infinity;
     expect(() => extractTwoHandFeatures([bad], ["Right"])).toThrow();
   });
+
+  it("normalizes isotropically across 1:1 and 4:3 aspect ratios", () => {
+    const aspect = 640 / 480;
+    const square = makeHand(0.3, 0.05);
+    const wide = square.map((pt) => ({
+      x: pt.x / aspect,
+      y: pt.y,
+      z: pt.z / aspect,
+    }));
+    const vSquare = extractTwoHandFeatures([square], ["Right"], { aspectRatio: 1.0 });
+    const vWide = extractTwoHandFeatures([wide], ["Right"], { aspectRatio: aspect });
+    expect(vWide).toHaveLength(128);
+    vSquare.forEach((val, idx) => {
+      expect(vWide[idx]).toBeCloseTo(val, 5);
+    });
+    expect(() =>
+      extractTwoHandFeatures([square], ["Right"], { aspectRatio: 0 })
+    ).toThrow();
+  });
 });
 
 describe("SequenceBuffer", () => {

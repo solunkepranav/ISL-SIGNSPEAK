@@ -34,9 +34,19 @@ def _coerce_single_hand(landmarks: Any) -> np.ndarray:
     return pts
 
 
-def normalize_hand_landmarks(landmarks: np.ndarray) -> np.ndarray:
-    """Wrist-center and scale-normalize 21x3 MediaPipe hand landmarks into [-1.0, 1.0]."""
-    pts = _coerce_single_hand(landmarks)
+def normalize_hand_landmarks(
+    landmarks: np.ndarray,
+    *,
+    aspect_ratio: float = 1.0,
+) -> np.ndarray:
+    """Wrist-center and isotropically scale-normalize 21x3 landmarks into [-1.0, 1.0]."""
+    if not isinstance(aspect_ratio, (int, float)) or isinstance(aspect_ratio, bool) or not np.isfinite(aspect_ratio) or aspect_ratio <= 0.0:
+        raise FeatureValidationError(f"aspect_ratio must be a finite positive float, got {aspect_ratio!r}.")
+    pts = _coerce_single_hand(landmarks).copy()
+    if aspect_ratio != 1.0:
+        scale_x = float(aspect_ratio)
+        pts[:, 0] *= scale_x
+        pts[:, 2] *= scale_x
     centered = pts - pts[0:1, :]
     max_abs = float(np.max(np.abs(centered)))
     if max_abs > 1e-6:
@@ -120,6 +130,7 @@ def extract_two_hand_features(
     left_hand: Any | None = None,
     right_hand: Any | None = None,
     allow_empty: bool = False,
+    aspect_ratio: float = 1.0,
 ) -> np.ndarray:
     """
     Build a 128-dim two-hand feature vector:
@@ -127,6 +138,8 @@ def extract_two_hand_features(
     [63:126] right hand normalized coords (zeros if missing),
     [126] left_present (0.0 or 1.0), [127] right_present (0.0 or 1.0).
     """
+    if not isinstance(aspect_ratio, (int, float)) or isinstance(aspect_ratio, bool) or not np.isfinite(aspect_ratio) or aspect_ratio <= 0.0:
+        raise FeatureValidationError(f"aspect_ratio must be a finite positive float, got {aspect_ratio!r}.")
     if left_hand is not None or right_hand is not None:
         left_pts = _coerce_single_hand(left_hand) if left_hand is not None else None
         right_pts = _coerce_single_hand(right_hand) if right_hand is not None else None
@@ -142,10 +155,12 @@ def extract_two_hand_features(
 
     out = np.zeros((TOTAL_FEATURE_DIM,), dtype=np.float32)
     if left_pts is not None:
-        out[0:SINGLE_HAND_DIM] = normalize_hand_landmarks(left_pts)
+        out[0:SINGLE_HAND_DIM] = normalize_hand_landmarks(left_pts, aspect_ratio=aspect_ratio)
         out[TWO_HAND_COORD_DIM] = 1.0
     if right_pts is not None:
-        out[SINGLE_HAND_DIM:TWO_HAND_COORD_DIM] = normalize_hand_landmarks(right_pts)
+        out[SINGLE_HAND_DIM:TWO_HAND_COORD_DIM] = normalize_hand_landmarks(
+            right_pts, aspect_ratio=aspect_ratio
+        )
         out[TWO_HAND_COORD_DIM + 1] = 1.0
     return out
 

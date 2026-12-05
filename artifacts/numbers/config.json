@@ -7,7 +7,7 @@
   "model_type": "torch_mlp",
   "is_sequence": false,
   "input_dim": 128,
-  "hidden_dim": 128,
+  "hidden_dim": 256,
   "num_layers": 1,
   "threshold": 0.45,
   "classes": [
@@ -30,5 +30,5 @@
     "normalization": "wrist_centered_per_hand_max_abs",
     "missing_hand": "zero_padded_with_presence_flag"
   },
-  "dataset_version": "real-real_isl_landmarks_v2"
+  "dataset_version": "real-real_isl_landmarks_v3"
 }

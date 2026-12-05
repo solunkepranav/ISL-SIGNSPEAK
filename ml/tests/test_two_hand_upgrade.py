@@ -175,3 +175,25 @@ def test_classification_report_includes_macro_precision_recall_f1() -> None:
     assert "macro_recall" in report
     assert "macro_f1" in report
     assert report["macro_precision"] == pytest.approx(0.25)
+
+
+def test_extract_two_hand_aspect_ratio_invariance() -> None:
+    square_hand = _sample_hand(wrist_x=0.3, offset=0.05)
+    # Simulate the exact same physical hand captured in a 4:3 (640x480) frame:
+    # MediaPipe divides x and z by width, so relative x/z shrink by 3/4 vs 1:1 square frame.
+    aspect = 640.0 / 480.0
+    wide_hand = square_hand.copy()
+    wide_hand[:, 0] = square_hand[:, 0] / aspect
+    wide_hand[:, 2] = square_hand[:, 2] / aspect
+
+    vec_square = extract_two_hand_features(
+        hands=[square_hand], handedness=["Right"], aspect_ratio=1.0
+    )
+    vec_wide = extract_two_hand_features(
+        hands=[wide_hand], handedness=["Right"], aspect_ratio=aspect
+    )
+    assert np.allclose(vec_square, vec_wide, atol=1e-5)
+
+    with pytest.raises(FeatureValidationError):
+        extract_two_hand_features(hands=[square_hand], handedness=["Right"], aspect_ratio=0.0)
+

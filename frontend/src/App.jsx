@@ -39,6 +39,8 @@ export default function App() {
   const wsRef = useRef(null);
   const rafRef = useRef(null);
   const lastSentRef = useRef(0);
+  const lastSeqPushRef = useRef(0);
+  const noHandsSinceRef = useRef(0);
   const seqBufRef = useRef(new SequenceBuffer(24));
   const sentenceRef = useRef(new SentenceAccumulator());
   const stabilizerRef = useRef(
@@ -263,8 +265,19 @@ export default function App() {
 
     const hasHands = ordered.leftPresent || ordered.rightPresent;
     if (hasHands) {
-      const staticFeatures = extractTwoHandFeatures(detectedHands, handedness, confidences);
-      const sequence = seqBufRef.current.push(staticFeatures);
+      noHandsSinceRef.current = 0;
+      const aspectRatio =
+        video.videoWidth > 0 && video.videoHeight > 0
+          ? video.videoWidth / video.videoHeight
+          : 1.0;
+      const staticFeatures = extractTwoHandFeatures(detectedHands, handedness, confidences, {
+        aspectRatio,
+      });
+      if (now - lastSeqPushRef.current >= 65 || seqBufRef.current.frames.length === 0) {
+        lastSeqPushRef.current = now;
+        seqBufRef.current.push(staticFeatures);
+      }
+      const sequence = seqBufRef.current.frames;
 
       if (captureQueueRef.current > 0 && now - lastCaptureAtRef.current >= 140) {
         lastCaptureAtRef.current = now;
@@ -287,6 +300,14 @@ export default function App() {
           payload.override_category = overrideCategoryRef.current;
         }
         wsRef.current.send(JSON.stringify(payload));
+      }
+    } else {
+      if (noHandsSinceRef.current === 0) {
+        noHandsSinceRef.current = now;
+      } else if (now - noHandsSinceRef.current >= 350 && seqBufRef.current.frames.length > 0) {
+        seqBufRef.current.clear();
+        stabilizerRef.current.reset();
+        setStability({ voteCount: 0, requiredVotes: 4, label: null });
       }
     }
 

@@ -11,6 +11,7 @@ from typing import Any
 import joblib
 import numpy as np
 import torch
+import torch.nn.functional as F
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, f1_score
 from torch import nn
@@ -45,6 +46,11 @@ from ml.features.landmarks import (
     TWO_HAND_COORD_DIM,
 )
 from ml.router.router import CATEGORIES, Router
+from ml.training.robustness import (
+    augment_two_hand_batch,
+    compute_balanced_class_weights,
+    synthesize_ood_two_hand_batch,
+)
 
 
 @dataclass
@@ -70,19 +76,15 @@ def _augment_training_data(
     seed: int = 42,
     copies: int = 2,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Apply small Gaussian landmark jitter & scale augmentation to training split only."""
+    """Apply camera/signer-invariant rotation, mirror, scale, and z jitter to training split."""
     rng = np.random.default_rng(seed)
-    xs = [x_train.astype(np.float32)]
-    ys = [y_train]
-    for _ in range(copies):
-        scale = rng.uniform(0.92, 1.08, size=(x_train.shape[0],) + (1,) * (x_train.ndim - 1)).astype(
-            np.float32
-        )
-        noise = rng.normal(0.0, 0.015, size=x_train.shape).astype(np.float32)
-        aug = np.clip(x_train * scale + noise, -1.0, 1.0)
-        xs.append(aug)
-        ys.append(y_train)
-    return np.concatenate(xs, axis=0), np.concatenate(ys, axis=0)
+    return augment_two_hand_batch(
+        x_train,
+        y_train,
+        rng=rng,
+        mirror_prob=0.35,
+        copies=copies,
+    )
 
 
 def _train_torch_classifier(
@@ -93,8 +95,8 @@ def _train_torch_classifier(
     y_val: np.ndarray,
     classes: tuple[str, ...],
     epochs: int = 35,
-    batch_size: int = 64,
-    lr: float = 1e-3,
+    batch_size: int = 128,
+    lr: float = 1.5e-3,
     device: torch.device | None = None,
 ) -> tuple[TorchClassifierAdapter, float, float]:
     """Train a PyTorch classifier on CUDA (when available) with best-val checkpointing."""
@@ -106,11 +108,16 @@ def _train_torch_classifier(
         torch.from_numpy(x_aug.astype(np.float32)),
         torch.from_numpy(y_aug.astype(np.int64)),
     )
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
+    eff_batch = min(batch_size, max(32, len(x_aug) // 8)) if len(x_aug) > 64 else batch_size
+    drop_tail = len(x_aug) > eff_batch and (len(x_aug) % eff_batch) == 1
+    train_loader = DataLoader(train_ds, batch_size=eff_batch, shuffle=True, drop_last=drop_tail)
 
     optimizer = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
-    criterion = nn.CrossEntropyLoss()
+    class_weights = compute_balanced_class_weights(y_train, len(classes), power=0.75).to(target_device)
+    criterion = nn.CrossEntropyLoss(weight=class_weights)
+    ood_gen = torch.Generator(device=target_device)
+    ood_gen.manual_seed(42)
 
     x_val_t = torch.from_numpy(x_val.astype(np.float32)).to(target_device)
     best_val_acc = -1.0
@@ -124,7 +131,20 @@ def _train_torch_classifier(
             by = by.to(target_device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             logits = net(bx)
-            loss = criterion(logits, by)
+            ce_loss = criterion(logits, by)
+            if bx.shape[0] >= 4:
+                ood_bx = synthesize_ood_two_hand_batch(bx, generator=ood_gen)
+                bn_layers = [m for m in net.modules() if isinstance(m, nn.BatchNorm1d)]
+                for bn in bn_layers:
+                    bn.eval()
+                ood_logits = net(ood_bx)
+                for bn in bn_layers:
+                    bn.train()
+                ood_max_p = F.softmax(ood_logits, dim=-1).max(dim=-1).values
+                ood_loss = F.relu(ood_max_p - 0.30).mean()
+                loss = ce_loss + 0.35 * ood_loss
+            else:
+                loss = ce_loss
             loss.backward()
             optimizer.step()
         scheduler.step()
@@ -153,12 +173,17 @@ def _subset_router_samples(
 ) -> list[ISLSample]:
     if max_per_category is None:
         return samples
-    counts = {cat: 0 for cat in CATEGORIES}
-    out: list[ISLSample] = []
+    buckets: dict[str, list[ISLSample]] = {cat: [] for cat in CATEGORIES}
     for s in samples:
-        if counts[s.category] < max_per_category:
-            out.append(s)
-            counts[s.category] += 1
+        buckets[s.category].append(s)
+    out: list[ISLSample] = []
+    for cat in CATEGORIES:
+        bucket = buckets[cat]
+        if len(bucket) <= max_per_category:
+            out.extend(bucket)
+        else:
+            idxs = np.linspace(0, len(bucket) - 1, num=max_per_category, dtype=int)
+            out.extend(bucket[int(i)] for i in idxs)
     return out
 
 
@@ -226,7 +251,9 @@ def train_all_cuda(
     artifacts_root.mkdir(parents=True, exist_ok=True)
 
     # 1. Load real extracted dataset if provided/present, else build synthetic ISL landmarks
-    real_default = datasets_root / "processed" / "real_isl_landmarks_v2.npz"
+    v3_default = datasets_root / "processed" / "real_isl_landmarks_v3.npz"
+    v2_default = datasets_root / "processed" / "real_isl_landmarks_v2.npz"
+    real_default = v3_default if v3_default.exists() else v2_default
     selected_path = Path(dataset_path) if dataset_path is not None else real_default
     if selected_path.exists():
         all_samples = load_dataset_npz(selected_path)
@@ -277,7 +304,7 @@ def train_all_cuda(
 
     # 2. Train Router (RandomForest baseline + CUDA MLP; deploy best to artifacts/router/)
     cat_to_idx = {c: i for i, c in enumerate(CATEGORIES)}
-    r_train = _subset_router_samples(splits.train)
+    r_train = _subset_router_samples(splits.train, max_per_category=350)
     x_r_train = np.stack([s.static_features for s in r_train], axis=0)
     y_r_train = np.array([cat_to_idx[s.category] for s in r_train], dtype=np.int64)
 
@@ -300,8 +327,8 @@ def train_all_cuda(
     mlp_router_net = StaticMLPNet(
         input_dim=STATIC_FEATURE_DIM,
         num_classes=len(CATEGORIES),
-        hidden_dim=128,
-        dropout=0.15,
+        hidden_dim=192,
+        dropout=0.20,
     )
     mlp_router_adapter, mlp_val_acc, mlp_train_time = _train_torch_classifier(
         mlp_router_net,
@@ -425,11 +452,12 @@ def train_all_cuda(
             net = StaticMLPNet(
                 input_dim=STATIC_FEATURE_DIM,
                 num_classes=len(classes),
-                hidden_dim=128,
+                hidden_dim=256,
+                dropout=0.15,
             )
             epochs = epochs_static
             model_type = "torch_mlp"
-            hidden_dim = 128
+            hidden_dim = 256
 
         y_tr = np.array([label_to_idx[s.label] for s in tr], dtype=np.int64)
         y_va = np.array([label_to_idx[s.label] for s in va], dtype=np.int64)

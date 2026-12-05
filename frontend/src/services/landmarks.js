@@ -37,10 +37,15 @@ export function landmarksToMatrix(landmarks) {
  * Wrist-center and scale-normalize a 21x3 hand matrix into 63 values in [-1, 1].
  * Matches Python `ml.features.landmarks.normalize_hand_landmarks`.
  */
-export function normalizeSingleHand(matrix21x3) {
+export function normalizeSingleHand(matrix21x3, aspectRatio = 1.0) {
+  if (typeof aspectRatio !== "number" || !Number.isFinite(aspectRatio) || aspectRatio <= 0) {
+    throw new Error(`aspectRatio must be a positive finite number, got ${aspectRatio}`);
+  }
   const pts = landmarksToMatrix(matrix21x3);
-  const [wx, wy, wz] = pts[0];
-  const centered = pts.map(([x, y, z]) => [x - wx, y - wy, z - wz]);
+  const [wx0, wy, wz0] = pts[0];
+  const wx = wx0 * aspectRatio;
+  const wz = wz0 * aspectRatio;
+  const centered = pts.map(([x, y, z]) => [x * aspectRatio - wx, y - wy, z * aspectRatio - wz]);
 
   let maxAbs = 0;
   for (const [cx, cy, cz] of centered) {
@@ -109,8 +114,27 @@ export function orderTwoHands(hands, handedness = null, confidences = null) {
  * Extract 128-dim two-hand feature vector: [left_63, right_63, left_present, right_present].
  * Matches Python `ml.features.landmarks.extract_two_hand_features`.
  */
-export function extractTwoHandFeatures(hands, handedness = null, confidences = null, allowEmpty = false) {
-  const ordered = orderTwoHands(hands, handedness, confidences);
+export function extractTwoHandFeatures(hands, handedness = null, confidences = null, options = false) {
+  let resolvedConfidences = confidences;
+  let allowEmpty = false;
+  let aspectRatio = 1.0;
+
+  if (confidences && !Array.isArray(confidences) && typeof confidences === "object") {
+    resolvedConfidences = null;
+    allowEmpty = Boolean(confidences.allowEmpty ?? false);
+    aspectRatio = confidences.aspectRatio ?? 1.0;
+  } else if (options && typeof options === "object") {
+    allowEmpty = Boolean(options.allowEmpty ?? false);
+    aspectRatio = options.aspectRatio ?? 1.0;
+  } else {
+    allowEmpty = Boolean(options);
+  }
+
+  if (typeof aspectRatio !== "number" || !Number.isFinite(aspectRatio) || aspectRatio <= 0) {
+    throw new Error(`aspectRatio must be a positive finite number, got ${aspectRatio}`);
+  }
+
+  const ordered = orderTwoHands(hands, handedness, resolvedConfidences);
   if (!ordered.leftPresent && !ordered.rightPresent) {
     if (allowEmpty) {
       return new Array(TOTAL_FEATURE_DIM).fill(0);
@@ -120,14 +144,14 @@ export function extractTwoHandFeatures(hands, handedness = null, confidences = n
 
   const out = new Array(TOTAL_FEATURE_DIM).fill(0);
   if (ordered.leftPresent && ordered.left) {
-    const normLeft = normalizeSingleHand(ordered.left);
+    const normLeft = normalizeSingleHand(ordered.left, aspectRatio);
     for (let i = 0; i < SINGLE_HAND_DIM; i += 1) {
       out[i] = normLeft[i];
     }
     out[TWO_HAND_COORD_DIM] = 1;
   }
   if (ordered.rightPresent && ordered.right) {
-    const normRight = normalizeSingleHand(ordered.right);
+    const normRight = normalizeSingleHand(ordered.right, aspectRatio);
     for (let i = 0; i < SINGLE_HAND_DIM; i += 1) {
       out[SINGLE_HAND_DIM + i] = normRight[i];
     }
