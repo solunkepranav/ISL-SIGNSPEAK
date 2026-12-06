@@ -3,6 +3,7 @@ import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 import {
   drawTwoHandSkeletons,
   extractTwoHandFeatures,
+  mirrorHandsAndHandedness,
   orderTwoHands,
   SequenceBuffer,
 } from "./services/landmarks.js";
@@ -50,6 +51,7 @@ export default function App() {
   const [cameraActive, setCameraActive] = useState(false);
   const [paused, setPaused] = useState(false);
   const [mirrorCamera, setMirrorCamera] = useState(true);
+  const [flipStreamLR, setFlipStreamLR] = useState(false);
   const [wsStatus, setWsStatus] = useState("disconnected");
   const [overrideCategory, setOverrideCategory] = useState("AUTO");
   const [minConfidence, setMinConfidence] = useState(0.7);
@@ -73,6 +75,7 @@ export default function App() {
   const overrideCategoryRef = useRef(overrideCategory);
   const autoSpeakRef = useRef(autoSpeak);
   const mirrorCameraRef = useRef(mirrorCamera);
+  const flipStreamLRRef = useRef(flipStreamLR);
   const minConfidenceRef = useRef(minConfidence);
   const pausedRef = useRef(paused);
   const calTargetRef = useRef({ category: calCategory, label: calLabel });
@@ -88,6 +91,10 @@ export default function App() {
   useEffect(() => {
     mirrorCameraRef.current = mirrorCamera;
   }, [mirrorCamera]);
+
+  useEffect(() => {
+    flipStreamLRRef.current = flipStreamLR;
+  }, [flipStreamLR]);
 
   useEffect(() => {
     minConfidenceRef.current = minConfidence;
@@ -128,6 +135,9 @@ export default function App() {
       baseOptions: { modelAssetPath: HAND_TASK_URL, delegate: "GPU" },
       runningMode: "VIDEO",
       numHands: 2,
+      minHandDetectionConfidence: 0.35,
+      minHandPresenceConfidence: 0.35,
+      minTrackingConfidence: 0.35,
     });
     landmarkerRef.current = landmarker;
     return landmarker;
@@ -250,18 +260,21 @@ export default function App() {
     }
 
     const result = landmarker.detectForVideo(video, now);
-    const detectedHands = result?.landmarks || [];
+    const rawHands = result?.landmarks || [];
     const rawHandedness = (result?.handednesses || []).map((h) => h?.[0]?.categoryName ?? "");
-    // Swap Left/Right handedness when user enables Mirror mode on front-facing webcam
-    const handedness = mirrorCameraRef.current
-      ? rawHandedness.map((lbl) => (lbl === "Left" ? "Right" : lbl === "Right" ? "Left" : lbl))
-      : rawHandedness;
+    // CSS `.mirrored` flips preview only; only apply geometric L/R mirror when raw stream needs flipping
+    const { hands: detectedHands, handedness } = flipStreamLRRef.current
+      ? mirrorHandsAndHandedness(rawHands, rawHandedness)
+      : { hands: rawHands, handedness: rawHandedness };
     const confidences = (result?.handednesses || []).map((h) => h?.[0]?.score ?? 1.0);
     const ordered = orderTwoHands(detectedHands, handedness, confidences);
 
     setHandState({ left: ordered.leftPresent, right: ordered.rightPresent });
     const ctx = canvas.getContext("2d");
-    drawTwoHandSkeletons(ctx, ordered.left, ordered.right, canvas.width, canvas.height);
+    const drawOrdered = flipStreamLRRef.current
+      ? orderTwoHands(rawHands, rawHandedness, confidences)
+      : ordered;
+    drawTwoHandSkeletons(ctx, drawOrdered.left, drawOrdered.right, canvas.width, canvas.height);
 
     const hasHands = ordered.leftPresent || ordered.rightPresent;
     if (hasHands) {
@@ -377,7 +390,15 @@ export default function App() {
                 checked={mirrorCamera}
                 onChange={(e) => setMirrorCamera(e.target.checked)}
               />
-              Mirror Webcam
+              Mirror Display
+            </label>
+            <label className="checkbox-wrap" title="Only enable if raw camera driver sends mirrored pixels">
+              <input
+                type="checkbox"
+                checked={flipStreamLR}
+                onChange={(e) => setFlipStreamLR(e.target.checked)}
+              />
+              Flip L/R Stream
             </label>
           </div>
           <div className="controls">

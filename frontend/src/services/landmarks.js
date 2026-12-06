@@ -210,6 +210,16 @@ export function drawHandSkeleton(ctx, landmarks, width, height, strokeColor = "#
   }
 }
 
+export function mirrorHandsAndHandedness(hands, handedness = null) {
+  const mirroredHands = (hands || []).map((hand) =>
+    (hand || []).map((pt) => (Array.isArray(pt) ? [1 - pt[0], pt[1], pt[2]] : { x: 1 - pt.x, y: pt.y, z: pt.z }))
+  );
+  const mirroredHandedness = Array.isArray(handedness)
+    ? handedness.map((lbl) => (lbl === "Left" ? "Right" : lbl === "Right" ? "Left" : lbl))
+    : handedness;
+  return { hands: mirroredHands, handedness: mirroredHandedness };
+}
+
 export function drawTwoHandSkeletons(ctx, leftMatrix, rightMatrix, width, height) {
   ctx.clearRect(0, 0, width, height);
   if (leftMatrix) {

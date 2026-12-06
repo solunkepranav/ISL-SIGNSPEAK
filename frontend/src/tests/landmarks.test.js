@@ -6,6 +6,7 @@ import {
   TWO_HAND_COORD_DIM,
   extractTwoHandFeatures,
   landmarksToMatrix,
+  mirrorHandsAndHandedness,
   orderTwoHands,
 } from "../services/landmarks.js";
 import { SentenceAccumulator } from "../services/sentence.js";
@@ -95,6 +96,23 @@ describe("Two-hand feature extraction (128 features)", () => {
     expect(() =>
       extractTwoHandFeatures([square], ["Right"], { aspectRatio: 0 })
     ).toThrow();
+  });
+
+  it("mirrors both x coordinates (1 - x) and Left/Right handedness symmetrically", () => {
+    const hand = makeHand(0.3, 0.05);
+    const { hands: mHands, handedness: mHandedness } = mirrorHandsAndHandedness([hand], ["Left"]);
+    expect(mHandedness).toEqual(["Right"]);
+
+    const vOrig = extractTwoHandFeatures([hand], ["Left"]);
+    const vMirrored = extractTwoHandFeatures(mHands, mHandedness);
+    // Swapped from left [0:63] to right [63:126] with x negated and y,z preserved
+    expect(vMirrored[126]).toBe(0);
+    expect(vMirrored[127]).toBe(1);
+    for (let i = 0; i < 21; i += 1) {
+      expect(vMirrored[63 + i * 3]).toBeCloseTo(-vOrig[i * 3], 5);
+      expect(vMirrored[63 + i * 3 + 1]).toBeCloseTo(vOrig[i * 3 + 1], 5);
+      expect(vMirrored[63 + i * 3 + 2]).toBeCloseTo(vOrig[i * 3 + 2], 5);
+    }
   });
 });
 
